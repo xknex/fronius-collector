@@ -27,6 +27,19 @@ test:
 
 deploy:
   stage: deploy
+  # Don't re-checkout the repo here — operate on the live working copy at
+  # /home/deploy/fronius-collector (created by scripts/bootstrap-dockerb0x.sh).
+  # The runner's default build dir (/home/gitlab-runner/builds/...) is ephemeral
+  # and doesn't have the .env file.
+  variables:
+    GIT_STRATEGY: none
+  before_script:
+    - cd /home/deploy/fronius-collector
+    # Pull latest code (public repo, anonymous clone works for fetch).
+    - git fetch origin dashboard
+    - git reset --hard origin/dashboard
+    # Make sure safe.directory is set (we run as gitlab-runner).
+    - git config --global --add safe.directory /home/deploy/fronius-collector
   script:
     # Fixed project name so the stack reuses the existing InfluxDB volumes
     # (which were created under the original project name "fronius-collector").
