@@ -80,11 +80,30 @@ EOF
   log "WARNING: edit $REPO_PATH/.env with real secrets before running the pipeline"
 fi
 
-# --- 4. Install gitlab-runner ---
+# 4. Install gitlab-runner ---
 if ! command -v gitlab-runner &>/dev/null; then
   log "Installing gitlab-runner"
   curl -fsSL https://packages.gitlab.com/install/repositories/runner/gitlab-runner/script.deb.sh | bash
   apt-get install -y --no-install-recommends gitlab-runner
+fi
+
+# --- 4b. Move docker data-root to /home (small / partition) ---
+if ! grep -q '"data-root"' /etc/docker/daemon.json 2>/dev/null; then
+  log "Configuring docker data-root at /home/docker-data"
+  mkdir -p /etc/docker
+  cat > /etc/docker/daemon.json <<'EOF'
+{
+"data-root": "/home/docker-data"
+}
+EOF
+  if [[ -d /var/lib/docker && ! -L /var/lib/docker ]]; then
+    log "Migrating existing /var/lib/docker to /home/docker-data (one-time move)"
+    systemctl stop docker containerd 2>/dev/null || true
+    mkdir -p /home/docker-data
+    cp -a /var/lib/docker/. /home/docker-data/
+    mv /var/lib/docker /var/lib/docker.old
+    systemctl start containerd docker
+  fi
 fi
 
 # --- 5. Register runner (idempotent: remove existing first if present) ---

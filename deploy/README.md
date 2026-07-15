@@ -139,18 +139,39 @@ docker run --rm -v fronius-collector_influxdb2-data:/data -v $(pwd):/backup \
   alpine tar xzf /backup/influxdb-backup.tgz -C /
 ```
 
-## Disk hygiene
+## Disk layout and Docker data-root
 
-`dockerb0x` has a 13 GB root partition. The fronius image build needs
-~700 MB free. Run periodically:
+`dockerb0x` has a small root partition (12.6 GB) and a large `/home`
+partition (100 GB). The `bootstrap-dockerb0x.sh` script configures
+Docker to use `/home/docker-data` as its data root (via
+`/etc/docker/daemon.json`'s `data-root` key). All images, overlay2
+layers, volumes, network state, and the InfluxDB data live there.
+
+If `/` fills up again:
 
 ```bash
-docker system prune -f    # removes dangling images + stopped containers
-docker image prune -af    # also removes unused tagged images (be careful!)
+# Prune dangling images + stopped containers
+docker image prune -f
+docker container prune -f
+
+# Aggressive: remove all unused images (only safe if you know what's not needed)
+docker image prune -af
 ```
 
-If disk is critically low before a build, the pipeline will fail with
-"No space left on device". Fix: prune, then push again to retry.
+To see where your space went:
+
+```bash
+docker system df -v
+du -sh /home/docker-data/{image,overlay2,volumes,buildkit}/* 2>/dev/null | sort -rh | head
+```
+
+## Disk hygiene
+
+`/home` has ~85 GB free; `/` is small (~7-8 GB free after a clean state).
+The fronius image build needs ~700 MB free on `/` for the build context
+upload and intermediate layers. If disk is critically low before a build,
+the pipeline will fail with "No space left on device". Fix: prune, then
+push again to retry.
 
 ## Rotating the GitHub mirror
 
