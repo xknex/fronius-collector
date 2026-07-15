@@ -2,7 +2,7 @@ services:
   collector:
     env_file:
       - .env
-    image: fronius-collector-beta
+    build: .
     container_name: fronius-collector-beta
     volumes:
       - ./logs:/app/logs
@@ -17,7 +17,7 @@ services:
       - influxdb2
 
   dashboard:
-    image: fronius-collector-beta
+    build: .
     container_name: fronius-dashboard
     env_file:
       - .env
@@ -46,7 +46,7 @@ services:
       start_period: 30s
 
   aggregator:
-    image: fronius-collector-beta
+    build: .
     container_name: fronius-aggregator
     env_file:
       - .env
