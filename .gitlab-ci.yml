@@ -28,9 +28,11 @@ test:
 deploy:
   stage: deploy
   script:
-    - docker compose build
-    - docker compose up -d --remove-orphans
-    - docker compose ps
+    # Fixed project name so the stack reuses the existing InfluxDB volumes
+    # (which were created under the original project name "fronius-collector").
+    - docker compose -p fronius-collector build
+    - docker compose -p fronius-collector up -d --remove-orphans
+    - docker compose -p fronius-collector ps
     - |
       for i in {1..30}; do
         if curl -fsS http://localhost:8080/api/health >/dev/null 2>&1; then
@@ -40,7 +42,7 @@ deploy:
         sleep 1
       done
       echo "Dashboard did not become healthy in 30s"
-      docker compose logs --tail=100 dashboard
+      docker compose -p fronius-collector logs --tail=100 dashboard
       exit 1
   needs:
     - test
