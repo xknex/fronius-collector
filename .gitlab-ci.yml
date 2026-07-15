@@ -1,0 +1,53 @@
+stages:
+  - test
+  - deploy
+
+default:
+  tags:
+    - dockerb0x
+    - shell
+
+variables:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+# Cache pip downloads + built images between runs (best-effort).
+# dockerb0x lives on the runner, so cache survives across jobs but not across runs of different branches.
+
+test:
+  stage: test
+  before_script:
+    - python3 -m venv .venv
+    - .venv/bin/pip install --quiet --upgrade pip
+    - .venv/bin/pip install --quiet -r requirements.txt -r dashboard/requirements.txt -r requirements-dev.txt
+  script:
+    - .venv/bin/pytest -q
+  rules:
+    - if: $CI_COMMIT_BRANCH == "dashboard"
+
+deploy:
+  stage: deploy
+  script:
+    - docker compose build
+    - docker compose up -d --remove-orphans
+    - docker compose ps
+    - |
+      for i in {1..30}; do
+        if curl -fsS http://localhost:8080/api/health >/dev/null 2>&1; then
+          echo "Dashboard healthy after ${i}s"
+          exit 0
+        fi
+        sleep 1
+      done
+      echo "Dashboard did not become healthy in 30s"
+      docker compose logs --tail=100 dashboard
+      exit 1
+  needs:
+    - test
+  rules:
+    - if: $CI_COMMIT_BRANCH == "dashboard"
+      when: on_success
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: on_success
+  environment:
+    name: production
