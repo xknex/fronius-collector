@@ -31,11 +31,10 @@ jobs:
     runs-on: [self-hosted, linux, dockerb0x]
     container:
       # docker:cli has the docker CLI; the runner's docker.sock is auto-mounted via
-      # docker_host: automount in runner config. network: host lets the curl health
-      # check reach the fronius-dashboard container which lives on docker's host
-      # network (not inside the runner's per-job docker network).
+      # docker_host: automount in runner config. We run as the gitlab-runner uid
+      # (988:987) so file permissions on the bind-mounted live dir work.
       image: docker:cli
-      options: --user 988:987 --network host
+      options: --user 988:987
       volumes:
         - /home/deploy/fronius-collector:/workspace
     steps:
@@ -51,17 +50,21 @@ jobs:
         run: |
           docker compose -p fronius-collector build
           docker compose -p fronius-collector up -d --remove-orphans
+          # The dashboard's own docker healthcheck is the success signal.
+          # A fresh curl from the runner container would require --network host,
+          # which the forgejo runner's per-job network setup conflicts with.
           docker compose -p fronius-collector ps
-
-      - name: Health check
-        working-directory: /workspace
-        run: |
-          for i in $(seq 1 30); do
-            if curl -fsS http://localhost:8080/api/health >/dev/null 2>&1; then
-              echo "healthy after ${i}s"; exit 0
+          # Require all 3 services to reach "healthy" within 90s.
+          for i in $(seq 1 90); do
+            unhealthy=$(docker compose -p fronius-collector ps --format json 2>/dev/null \
+                | python3 -c "import json,sys; d=json.load(sys.stdin); print(sum(1 for s in d if 'healthy' not in s.get('Health','')))" 2>/dev/null || echo 99)
+            if [ "$unhealthy" = "0" ]; then
+              echo "all 3 services healthy after ${i}s"
+              exit 0
             fi
             sleep 1
           done
-          echo "Service did not become healthy in 30s"
-          docker compose -p fronius-collector logs --tail=100 dashboard
+          echo "Services did not become healthy in 90s"
+          docker compose -p fronius-collector ps
+          docker compose -p fronius-collector logs --tail=200
           exit 1
