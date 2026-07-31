@@ -31,9 +31,11 @@ jobs:
     runs-on: [self-hosted, linux, dockerb0x]
     container:
       # docker:cli has the docker CLI; the runner's docker.sock is auto-mounted via
-      # docker_host: automount in runner config.
+      # docker_host: automount in runner config. network: host lets the curl health
+      # check reach the fronius-dashboard container which lives on docker's host
+      # network (not inside the runner's per-job docker network).
       image: docker:cli
-      options: --user 988:987
+      options: --user 988:987 --network host
       volumes:
         - /home/deploy/fronius-collector:/workspace
     steps:
