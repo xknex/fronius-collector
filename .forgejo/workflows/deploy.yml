@@ -51,11 +51,12 @@ jobs:
           docker compose -p fronius-collector build
           docker compose -p fronius-collector up -d --remove-orphans
           # Wait for all 3 services to report "healthy" via their own docker healthchecks.
-          # docker compose ps --format json emits one JSON object per line (not an array).
-          # We use a python helper to count lines that don't contain "(healthy)".
+          # docker compose ps --format json emits one JSON object per line. We use wc -l
+          # (not grep -cv) because grep exits 1 when all lines match the inverted pattern,
+          # which would mis-trigger our || fallback.
           for i in $(seq 1 90); do
             not_healthy=$(docker compose -p fronius-collector ps --format json 2>/dev/null \
-                | grep -cv 'healthy' || echo 99)
+                | grep -v 'healthy' | wc -l)
             if [ "$not_healthy" = "0" ]; then
               echo "all 3 services healthy after ${i}s"
               exit 0
