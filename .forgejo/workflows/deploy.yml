@@ -13,7 +13,7 @@ jobs:
     runs-on: [self-hosted, linux, dockerb0x]
     container:
       image: python:3.13-slim
-      options: --user 988:987
+      options: --user 991:987
       volumes:
         - /home/deploy/fronius-collector:/workspace
     steps:
@@ -31,10 +31,10 @@ jobs:
     runs-on: [self-hosted, linux, dockerb0x]
     container:
       # docker:cli has the docker CLI; the runner's docker.sock is auto-mounted via
-      # docker_host: automount in runner config. We run as the gitlab-runner uid
-      # (988:987) so file permissions on the bind-mounted live dir work.
+      # docker_host: automount in runner config. We run as the target VM's
+      # gitlab-runner uid (991:987) so bind-mounted file permissions work.
       image: docker:cli
-      options: --user 988:987
+      options: --user 991:987
       volumes:
         - /home/deploy/fronius-collector:/workspace
     steps:
