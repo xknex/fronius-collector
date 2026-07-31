@@ -1,0 +1,56 @@
+name: fronius-collector
+
+on:
+  push:
+    branches: [dashboard]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: [self-hosted, linux, dockerb0x]
+    container:
+      image: python:3.13-slim
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python venv
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -r requirements.txt -r dashboard/requirements.txt -r requirements-dev.txt
+
+      - name: Run tests
+        run: .venv/bin/pytest -q
+
+  deploy:
+    needs: test
+    runs-on: [self-hosted, linux, dockerb0x]
+    container:
+      # Alpine has docker CLI available; the runner's docker.sock is mounted
+      # automatically (docker_host: automount in runner config).
+      image: docker:cli
+    steps:
+      - name: Update live working copy on dockerb0x
+        run: |
+          cd /home/deploy/fronius-collector
+          git config --global --add safe.directory /home/deploy/fronius-collector
+          git fetch origin dashboard
+          git reset --hard origin/dashboard
+
+      - name: Build and roll out
+        run: |
+          docker compose -p fronius-collector build
+          docker compose -p fronius-collector up -d --remove-orphans
+          docker compose -p fronius-collector ps
+
+      - name: Health check
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/api/health >/dev/null 2>&1; then
+              echo "healthy after ${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "Service did not become healthy in 30s"
+          docker compose -p fronius-collector logs --tail=100 dashboard
+          exit 1
