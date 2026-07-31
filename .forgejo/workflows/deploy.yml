@@ -5,45 +5,54 @@ on:
     branches: [dashboard]
   workflow_dispatch:
 
+# Layout B pattern: jobs operate on the live working dir at /home/deploy/fronius-collector.
+# Mirrors the prior gitlab-runner setup. We don't `actions/checkout@v4` because the
+# live dir is already on disk and the runner mounts it into the container.
 jobs:
   test:
     runs-on: [self-hosted, linux, dockerb0x]
     container:
       image: python:3.13-slim
+      options: --user 988:987
+      volumes:
+        - /home/deploy/fronius-collector:/workspace
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python venv
+      - name: Run pytest
+        working-directory: /workspace
         run: |
+          cd /workspace
           python3 -m venv .venv
           .venv/bin/pip install --quiet --upgrade pip
           .venv/bin/pip install --quiet -r requirements.txt -r dashboard/requirements.txt -r requirements-dev.txt
-
-      - name: Run tests
-        run: .venv/bin/pytest -q
+          .venv/bin/pytest -q
 
   deploy:
     needs: test
     runs-on: [self-hosted, linux, dockerb0x]
     container:
-      # Alpine has docker CLI available; the runner's docker.sock is mounted
-      # automatically (docker_host: automount in runner config).
+      # docker:cli has the docker CLI; the runner's docker.sock is auto-mounted via
+      # docker_host: automount in runner config.
       image: docker:cli
+      options: --user 988:987
+      volumes:
+        - /home/deploy/fronius-collector:/workspace
     steps:
       - name: Update live working copy on dockerb0x
+        working-directory: /workspace
         run: |
-          cd /home/deploy/fronius-collector
-          git config --global --add safe.directory /home/deploy/fronius-collector
+          git config --global --add safe.directory /workspace
           git fetch origin dashboard
           git reset --hard origin/dashboard
 
       - name: Build and roll out
+        working-directory: /workspace
         run: |
           docker compose -p fronius-collector build
           docker compose -p fronius-collector up -d --remove-orphans
           docker compose -p fronius-collector ps
 
       - name: Health check
+        working-directory: /workspace
         run: |
           for i in $(seq 1 30); do
             if curl -fsS http://localhost:8080/api/health >/dev/null 2>&1; then
