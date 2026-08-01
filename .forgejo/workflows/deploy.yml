@@ -55,9 +55,11 @@ jobs:
       - name: Build and roll out
         working-directory: /workspace
         run: |
-          docker compose -p fronius-collector build
-          docker compose -p fronius-collector up -d --remove-orphans
-          # Wait for all 3 services to report "healthy" via their own docker healthchecks.
+          # scripts/deploy-stack.sh inspects .env's INFLUX_URL:
+          #   - http://influxdb2:8086  → canonical host, full stack (collector + dashboard + aggregator + influxdb2)
+          #   - any other URL         → remote/parity host, only collector + dashboard (no InfluxDB, no aggregator)
+          bash scripts/deploy-stack.sh
+          # Wait for the running services to report "healthy" via their own docker healthchecks.
           # docker compose ps --format json emits one JSON object per line. We use wc -l
           # (not grep -cv) because grep exits 1 when all lines match the inverted pattern,
           # which would mis-trigger our || fallback.
@@ -65,7 +67,7 @@ jobs:
             not_healthy=$(docker compose -p fronius-collector ps --format json 2>/dev/null \
                 | grep -v 'healthy' | wc -l)
             if [ "$not_healthy" = "0" ]; then
-              echo "all 3 services healthy after ${i}s"
+              echo "all services healthy after ${i}s"
               exit 0
             fi
             sleep 1

@@ -7,15 +7,12 @@ services:
     container_name: fronius-collector-beta
     volumes:
       - ./logs:/app/logs
-    # Healthcheck ensures container is alive and responding
     healthcheck:
       test: ["CMD-SHELL", "pgrep -f collector_docker.py >/dev/null || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
-    depends_on:
-      - influxdb2
 
   dashboard:
     restart: unless-stopped
@@ -26,7 +23,10 @@ services:
     ports:
       - "8080:8080"
     environment:
-      INFLUX_URL: "http://influxdb2:8086"
+      # INFLUX_URL is the canonical source of truth. On the InfluxDB host
+      # it points at the local influxdb2 container; on remote hosts it
+      # points at the canonical stack's LAN IP.
+      INFLUX_URL: ${INFLUX_URL}
       INFLUX_TOKEN: ${INFLUX_TOKEN}
       INFLUX_ORG: ${INFLUX_ORG}
       INFLUX_BUCKET: ${INFLUX_BUCKET}
@@ -38,61 +38,9 @@ services:
       FRONIUS_INVERTER_DEVICE_ID: ${FRONIUS_INVERTER_DEVICE_ID:-1}
       WEATHER_LOCATION: ${WEATHER_LOCATION:-Berlin}
     command: python /app/dashboard/app.py
-    depends_on:
-      - influxdb2
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/api/health || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
-
-  aggregator:
-    build: .
-    container_name: fronius-aggregator
-    env_file:
-      - .env
-    environment:
-      INFLUX_URL: "http://influxdb2:8086"
-      INFLUX_TOKEN: ${INFLUX_TOKEN}
-      INFLUX_ORG: ${INFLUX_ORG}
-      INFLUX_BUCKET: ${INFLUX_BUCKET}
-      TZ: ${TZ}
-      AGGREGATION_SCHEDULE_HOUR: ${AGGREGATION_SCHEDULE_HOUR:-0}
-      AGGREGATION_SCHEDULE_MINUTE: ${AGGREGATION_SCHEDULE_MINUTE:-15}
-    command: python /app/aggregator.py
-    depends_on:
-      - influxdb2
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "pgrep -f aggregator.py >/dev/null || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
-  influxdb2:
-    restart: unless-stopped
-    image: influxdb:2
-    container_name: fronius-influxdb
-    ports:
-      - 8086:8086
-    environment:
-      INFLUXDB_DB: ${INFLUX_BUCKET}
-      INFLUXDB_ADMIN_USER: ${INFLUX_ORG}
-      INFLUXDB_ADMIN_PASSWORD: ${INFLUX_TOKEN}
-    volumes:
-      - type: volume
-        source: influxdb2-data
-        target: /var/lib/influxdb2
-      - type: volume
-        source: influxdb2-config
-        target: /etc/influxdb2
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8086/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-volumes:
-  influxdb2-data:
-  influxdb2-config:
