@@ -2,12 +2,17 @@ name: fronius-collector
 
 on:
   push:
-    branches: [dashboard]
+    branches: [main, dashboard]
   workflow_dispatch:
 
 # Layout B pattern: jobs operate on the live working dir at /home/deploy/fronius-collector.
 # Mirrors the prior gitlab-runner setup. We don't `actions/checkout@v4` because the
 # live dir is already on disk and the runner mounts it into the container.
+#
+# Triggers: pushes to either main or dashboard (both deploy the same code now that
+# dashboard is regularly merged into main), plus manual workflow_dispatch. The
+# deploy job pulls whichever branch fired the workflow (GITHUB_REF_NAME) so a push
+# to main deploys main and a push to dashboard deploys dashboard.
 jobs:
   test:
     runs-on: [self-hosted, linux, dockerb0x]
@@ -42,8 +47,10 @@ jobs:
         working-directory: /workspace
         run: |
           git config --global --add safe.directory /workspace
-          git fetch origin dashboard
-          git reset --hard origin/dashboard
+          # Pull whichever branch fired this workflow. workflow_dispatch leaves
+          # GITHUB_REF_NAME empty, default to main in that case.
+          git fetch origin "${GITHUB_REF_NAME:-main}"
+          git reset --hard "origin/${GITHUB_REF_NAME:-main}"
 
       - name: Build and roll out
         working-directory: /workspace
