@@ -1,5 +1,6 @@
 services:
   collector:
+    restart: unless-stopped
     env_file:
       - .env
     build: .
@@ -17,6 +18,7 @@ services:
       - influxdb2
 
   dashboard:
+    restart: unless-stopped
     build: .
     container_name: fronius-dashboard
     env_file:
@@ -69,6 +71,7 @@ services:
       retries: 3
 
   influxdb2:
+    restart: unless-stopped
     image: influxdb:2
     container_name: fronius-influxdb
     ports:

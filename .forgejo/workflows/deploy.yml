@@ -1,0 +1,69 @@
+name: fronius-collector
+
+on:
+  push:
+    branches: [dashboard]
+  workflow_dispatch:
+
+# Layout B pattern: jobs operate on the live working dir at /home/deploy/fronius-collector.
+# Mirrors the prior gitlab-runner setup. We don't `actions/checkout@v4` because the
+# live dir is already on disk and the runner mounts it into the container.
+jobs:
+  test:
+    runs-on: [self-hosted, linux, dockerb0x]
+    container:
+      image: python:3.13-slim
+      options: --user 991:987
+      volumes:
+        - /home/deploy/fronius-collector:/workspace
+    steps:
+      - name: Run pytest
+        working-directory: /workspace
+        run: |
+          cd /workspace
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -r requirements.txt -r dashboard/requirements.txt -r requirements-dev.txt
+          .venv/bin/pytest -q
+
+  deploy:
+    needs: test
+    runs-on: [self-hosted, linux, dockerb0x]
+    container:
+      # docker:cli has the docker CLI; the runner's docker.sock is auto-mounted via
+      # docker_host: automount in runner config. We run as the target VM's
+      # gitlab-runner uid (991:987) so bind-mounted file permissions work.
+      image: docker:cli
+      options: --user 991:987
+      volumes:
+        - /home/deploy/fronius-collector:/workspace
+    steps:
+      - name: Update live working copy on dockerb0x
+        working-directory: /workspace
+        run: |
+          git config --global --add safe.directory /workspace
+          git fetch origin dashboard
+          git reset --hard origin/dashboard
+
+      - name: Build and roll out
+        working-directory: /workspace
+        run: |
+          docker compose -p fronius-collector build
+          docker compose -p fronius-collector up -d --remove-orphans
+          # Wait for all 3 services to report "healthy" via their own docker healthchecks.
+          # docker compose ps --format json emits one JSON object per line. We use wc -l
+          # (not grep -cv) because grep exits 1 when all lines match the inverted pattern,
+          # which would mis-trigger our || fallback.
+          for i in $(seq 1 90); do
+            not_healthy=$(docker compose -p fronius-collector ps --format json 2>/dev/null \
+                | grep -v 'healthy' | wc -l)
+            if [ "$not_healthy" = "0" ]; then
+              echo "all 3 services healthy after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Services did not become healthy in 90s"
+          docker compose -p fronius-collector ps
+          docker compose -p fronius-collector logs --tail=200
+          exit 1
