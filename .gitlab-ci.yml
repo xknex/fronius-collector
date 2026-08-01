@@ -23,7 +23,7 @@ test:
   script:
     - .venv/bin/pytest -q
   rules:
-    - if: $CI_COMMIT_BRANCH == "dashboard"
+    - if: $CI_COMMIT_BRANCH == "main"
 
 deploy:
   stage: deploy
@@ -36,8 +36,8 @@ deploy:
   before_script:
     - cd /home/deploy/fronius-collector
     # Pull latest code (public repo, anonymous clone works for fetch).
-    - git fetch origin dashboard
-    - git reset --hard origin/dashboard
+    - git fetch origin main
+    - git reset --hard origin/main
     # Make sure safe.directory is set (we run as gitlab-runner).
     - git config --global --add safe.directory /home/deploy/fronius-collector
   script:
@@ -60,7 +60,7 @@ deploy:
   needs:
     - test
   rules:
-    - if: $CI_COMMIT_BRANCH == "dashboard"
+    - if: $CI_COMMIT_BRANCH == "main"
       when: on_success
     - if: $CI_PIPELINE_SOURCE == "web"
       when: on_success

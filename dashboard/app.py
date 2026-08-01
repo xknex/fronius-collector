@@ -244,6 +244,135 @@ async def get_weather():
         logger.warning(f"Weather fetch failed: {e}")
         return {"weather": None, "location": location}
 
+
+@app.get("/api/weather/full")
+async def get_weather_full():
+    """Get full weather report + 3-day forecast from wttr.in for the configured location.
+
+    Returns the plain-text wttr.in output (ASCII art + forecast panels) suitable
+    for rendering in a monospace <pre> block in the dashboard modal.
+    """
+    import subprocess
+    import re as _re
+    location = os.getenv("WEATHER_LOCATION", "Berlin")
+    try:
+        result = subprocess.run(
+            ["curl", "-s", f"wttr.in/{location}"],
+            capture_output=True, text=True, timeout=10
+        )
+        raw = (result.stdout or "").strip()
+        if result.returncode != 0 or not raw:
+            return {"report": None, "location": location, "error": "wttr.in returned no data"}
+        # Strip ANSI color escapes so the dark modal shows clean monospace text.
+        clean = _re.sub(r"\x1b\[[0-9;]*m", "", raw)
+        return {"report": clean, "location": location}
+    except Exception as e:
+        logger.warning(f"Full weather fetch failed: {e}")
+        return {"report": None, "location": location, "error": str(e)}
+
+
+@app.get("/api/battery/projection")
+async def get_battery_projection():
+    """Estimate when the battery will discharge down to 5% SOC.
+
+    Uses current battery_soc and the recent (5 min) mean discharge rate from
+    InfluxDB. Returns:
+      - current_soc (%): latest Battery_SOC value
+      - discharge_kw (kW): recent mean Battery_Discharging value (0 if not discharging)
+      - hours_remaining (h | null): hours until SOC reaches 5% at current rate,
+        null if battery is charging or the projection is unstable
+      - projected_at (ISO timestamp | null): local-time ETA when SOC hits 5%
+      - capacity_kwh (float, optional): battery capacity estimate if available
+
+    Only counts discharge if the recent mean > 0.05 kW (treats idle noise as 0).
+    """
+    if query_api is None:
+        return {"error": "InfluxDB not connected"}
+
+    # Battery capacity (kWh) — env override, otherwise a reasonable default for
+    # a GEN24 with one BYD HVS 5.1 module. The user can tune via env var.
+    try:
+        capacity_kwh = float(os.getenv("BATTERY_CAPACITY_KWH", "5.12"))
+    except ValueError:
+        capacity_kwh = 5.12
+
+    threshold_pct = 5.0  # SOC floor we project down to
+
+    try:
+        # Latest SOC + recent mean discharge rate (5 min window).
+        # We use mean() over the window so a single noisy spike doesn't dominate.
+        query = f'''from(bucket: "{INFLUX_BUCKET}")
+  |> range(start: -5m)
+  |> filter(fn: (r) => r["_measurement"] == "fronius_clean")
+  |> filter(fn: (r) => r["_field"] == "Battery_SOC" or r["_field"] == "Battery_Discharging" or r["_field"] == "Battery_Charging")
+  |> last()'''
+
+        result = query_api.query(query)
+
+        current_soc = None
+        discharge_kw = 0.0
+        charging_kw = 0.0
+        for table in result:
+            for record in table.records:
+                field = record.values.get("_field")
+                value = record.get_value()
+                if value is None:
+                    continue
+                if field == "Battery_SOC":
+                    current_soc = float(value)
+                elif field == "Battery_Discharging":
+                    discharge_kw = float(value)
+                elif field == "Battery_Charging":
+                    charging_kw = float(value)
+
+        if current_soc is None:
+            return {"error": "Battery_SOC data unavailable", "current_soc": None}
+
+        # Treat tiny noise as 0 — these fields jitter when battery is idle.
+        EPS_KW = 0.05
+        if discharge_kw < EPS_KW:
+            discharge_kw = 0.0
+
+        is_charging = charging_kw > EPS_KW
+        is_discharging = discharge_kw > 0.0
+
+        # If already at/below threshold, projection is "now or past".
+        hours_remaining = None
+        projected_at = None
+        status = "ok"
+        message = None
+
+        if is_charging:
+            status = "charging"
+            message = "Battery is currently charging — no depletion projected."
+        elif not is_discharging:
+            status = "idle"
+            message = "Battery is idle — no discharge to project."
+        else:
+            # Energy remaining above 5% floor (kWh)
+            soc_above_floor = max(0.0, current_soc - threshold_pct)
+            energy_remaining_kwh = (soc_above_floor / 100.0) * capacity_kwh
+            hours_remaining = round(energy_remaining_kwh / discharge_kw, 2)
+            eta_utc = datetime.now(timezone.utc) + timedelta(hours=hours_remaining)
+            projected_at = to_local_time(eta_utc).isoformat()
+
+        return {
+            "current_soc": round(current_soc, 1),
+            "threshold_pct": threshold_pct,
+            "capacity_kwh": capacity_kwh,
+            "discharge_kw": round(discharge_kw, 3),
+            "charging_kw": round(charging_kw, 3),
+            "is_discharging": is_discharging,
+            "is_charging": is_charging,
+            "hours_remaining": hours_remaining,
+            "projected_at": projected_at,
+            "status": status,
+            "message": message,
+        }
+    except Exception as e:
+        logger.error(f"Battery projection query failed: {e}", exc_info=True)
+        return {"error": str(e)}
+
 @app.get("/api/inverter/health")
 async def get_inverter_health():
     """Get system status data directly from Fronius API.

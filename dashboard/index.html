@@ -396,6 +396,72 @@
             box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
         }
 
+        .modal-content-wide {
+            max-width: 900px;
+        }
+
+        .weather-report {
+            font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+            font-size: 12px;
+            line-height: 1.35;
+            color: var(--color-text);
+            background: var(--color-bg);
+            border: 1px solid var(--color-border);
+            border-radius: 6px;
+            padding: var(--space-md);
+            white-space: pre;
+            overflow-x: auto;
+            max-height: 70vh;
+            overflow-y: auto;
+        }
+
+        .weather-report-error {
+            color: var(--color-error);
+            text-align: center;
+            padding: var(--space-md);
+        }
+
+        #weather {
+            cursor: pointer;
+            padding: var(--space-xs) var(--space-sm);
+            border-radius: 6px;
+            transition: background var(--duration-fast) var(--ease-out);
+        }
+        #weather:hover {
+            background: var(--color-bg);
+        }
+        #weather.empty {
+            cursor: default;
+            color: var(--color-text-muted);
+        }
+
+        .projection-badge {
+            display: inline-block;
+            padding: var(--space-xs) var(--space-sm);
+            border: 1px solid var(--color-border);
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: 500;
+            color: var(--color-text-muted);
+            background: var(--color-btn-bg);
+            font-variant-numeric: tabular-nums;
+        }
+        .projection-badge.proj--warn {
+            border-color: var(--color-warning);
+            color: var(--color-warning);
+            background: hsla(30, 50%, 56%, 0.08);
+        }
+        .projection-badge.proj--ok {
+            border-color: var(--color-success);
+            color: var(--color-success);
+            background: hsla(155, 30%, 52%, 0.08);
+        }
+        .projection-badge.proj--info {
+            border-color: var(--color-grid);
+            color: var(--color-grid);
+            background: hsla(210, 30%, 52%, 0.08);
+        }
+
         .modal-header {
             display: flex;
             justify-content: space-between;
@@ -539,6 +605,19 @@
             </div>
         </div>
 
+        <!-- Weather Modal (same chrome as status modal) -->
+        <div class="modal" id="weatherModal">
+            <div class="modal-content modal-content-wide">
+                <div class="modal-header">
+                    <div class="modal-title" id="weatherModalTitle">Weather</div>
+                    <button class="modal-close" id="weatherModalClose">&times;</button>
+                </div>
+                <div id="weatherDetails">
+                    <p style="color: var(--color-text-muted); text-align: center;">Loading...</p>
+                </div>
+            </div>
+        </div>
+
         <!-- Real-time Metrics -->
         <div class="metrics-grid">
             <div class="metric-card">
@@ -611,10 +690,13 @@
             <div class="chart-card">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
                     <div class="chart-title">Grid Balance</div>
-                    <div class="timeframe-selector">
-                        <button class="timeframe-btn active" data-range="7d">7D</button>
-                        <button class="timeframe-btn" data-range="1month">1M</button>
-                        <button class="timeframe-btn" data-range="1year">1Y</button>
+                    <div style="display: flex; align-items: center; gap: var(--space-md);">
+                        <span id="batteryProjection" class="projection-badge" title="Time until battery reaches 5% SOC at current discharge rate">…</span>
+                        <div class="timeframe-selector">
+                            <button class="timeframe-btn active" data-range="7d">7D</button>
+                            <button class="timeframe-btn" data-range="1month">1M</button>
+                            <button class="timeframe-btn" data-range="1year">1Y</button>
+                        </div>
                     </div>
                 </div>
                 <div class="chart-container">
@@ -753,6 +835,51 @@
         async function showStatusModal() {
             statusModal.classList.add('active');
             await updateStatusDetails();
+        }
+
+        // Weather modal — same chrome as status modal, opens full wttr.in report
+        const weatherModal = document.getElementById('weatherModal');
+        const weatherModalClose = document.getElementById('weatherModalClose');
+        const weatherModalTitle = document.getElementById('weatherModalTitle');
+        const weatherEl = document.getElementById('weather');
+
+        weatherModalClose.addEventListener('click', () => weatherModal.classList.remove('active'));
+        weatherModal.addEventListener('click', (e) => {
+            if (e.target === weatherModal) weatherModal.classList.remove('active');
+        });
+
+        weatherEl.addEventListener('click', () => {
+            // Don't open the modal when there's no weather data to show.
+            if (weatherEl.classList.contains('empty')) return;
+            showWeatherModal();
+        });
+
+        async function showWeatherModal() {
+            weatherModal.classList.add('active');
+            const target = document.getElementById('weatherDetails');
+            target.innerHTML = '<p style="color: var(--color-text-muted); text-align: center;">Loading…</p>';
+            try {
+                const response = await fetch('/api/weather/full');
+                const data = await response.json();
+                if (!data || !data.report) {
+                    target.innerHTML = `<p class="weather-report-error">No weather data available${data && data.error ? ': ' + escapeHtml(data.error) : ''}.</p>`;
+                    return;
+                }
+                weatherModalTitle.textContent = `Weather — ${data.location || ''}`.trim();
+                target.innerHTML = `<pre class="weather-report">${escapeHtml(data.report)}</pre>`;
+            } catch (err) {
+                console.error('Failed to fetch full weather:', err);
+                target.innerHTML = '<p class="weather-report-error">Failed to load weather report.</p>';
+            }
+        }
+
+        function escapeHtml(s) {
+            return String(s)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
         }
 
         // Fetch and display system status
@@ -1194,12 +1321,147 @@
                 const response = await fetch('/api/weather');
                 const data = await response.json();
                 const el = document.getElementById('weather');
-                if (el && data.weather) {
+                if (!el) return;
+                if (data.weather) {
                     el.textContent = data.weather;
+                    el.title = 'Click for full forecast';
+                    el.classList.remove('empty');
+                } else {
+                    el.textContent = 'No weather data';
+                    el.title = 'Weather unavailable';
+                    el.classList.add('empty');
                 }
             } catch (error) {
                 console.warn('Weather fetch failed:', error);
+                const el = document.getElementById('weather');
+                if (el) {
+                    el.textContent = 'No weather data';
+                    el.title = 'Weather unavailable';
+                    el.classList.add('empty');
+                }
             }
+        }
+
+        // Battery projection: update the badge text + draw a marker line on the
+        // grid balance chart at the projected 5% time. When the battery is not
+        // discharging we just show a status note and skip the line.
+        let lastProjection = null;
+        async function updateBatteryProjection() {
+            const badge = document.getElementById('batteryProjection');
+            if (!badge) return;
+            try {
+                const resp = await fetch('/api/battery/projection');
+                const data = await resp.json();
+                lastProjection = data;
+
+                // Render badge
+                badge.classList.remove('proj--warn', 'proj--ok', 'proj--info');
+                if (data.error || data.current_soc == null) {
+                    badge.textContent = 'Battery projection unavailable';
+                    badge.title = data.error || 'No data';
+                    applyProjectionMarker(null);
+                    return;
+                }
+
+                if (data.status === 'charging') {
+                    badge.textContent = `Charging ${data.charging_kw.toFixed(2)} kW`;
+                    badge.title = data.message;
+                    badge.classList.add('proj--info');
+                    applyProjectionMarker(null);
+                } else if (data.status === 'idle') {
+                    badge.textContent = `Battery idle @ ${data.current_soc.toFixed(1)}%`;
+                    badge.title = data.message;
+                    badge.classList.add('proj--info');
+                    applyProjectionMarker(null);
+                } else if (data.hours_remaining != null) {
+                    const hr = data.hours_remaining;
+                    let duration;
+                    if (hr >= 24) {
+                        const days = Math.floor(hr / 24);
+                        const remH = Math.round(hr - days * 24);
+                        duration = `${days}d ${remH}h`;
+                    } else {
+                        const h = Math.floor(hr);
+                        const m = Math.round((hr - h) * 60);
+                        duration = m > 0 ? `${h}h ${m}m` : `${h}h`;
+                    }
+                    const eta = data.projected_at ? new Date(data.projected_at) : null;
+                    const etaStr = eta ? eta.toLocaleTimeString('en-US', { timeZone: serverTimezone, hour: '2-digit', minute: '2-digit' }) : '--';
+                    badge.textContent = `5% in ${duration}  ·  ${data.discharge_kw.toFixed(2)} kW  ·  ETA ${etaStr}`;
+                    badge.title = `At current discharge rate (${data.discharge_kw.toFixed(2)} kW), battery will reach 5% SOC in ${duration} (around ${etaStr}).`;
+
+                    // Colour: <4h warn, 4-12h info, >12h ok
+                    badge.classList.add(hr < 4 ? 'proj--warn' : (hr < 12 ? 'proj--info' : 'proj--ok'));
+                    applyProjectionMarker(data);
+                } else {
+                    badge.textContent = `Battery @ ${data.current_soc.toFixed(1)}%`;
+                    badge.title = 'Projection unavailable';
+                    applyProjectionMarker(null);
+                }
+            } catch (err) {
+                console.warn('Battery projection fetch failed:', err);
+                badge.textContent = 'Battery projection unavailable';
+                applyProjectionMarker(null);
+            }
+        }
+
+        // Custom Chart.js plugin: draws a dashed vertical line at a given x-index
+        // (label position) on the grid balance chart. When projection is null we
+        // remove any existing marker by clearing the plugin's data slot.
+        const projectionMarkerPlugin = {
+            id: 'projectionMarker',
+            afterDatasetsDraw(chart) {
+                const marker = chart.$projectionMarker;
+                if (!marker) return;
+                const { index, label, color } = marker;
+                const meta = chart.getDatasetMeta(0); // anchor on the bar dataset
+                if (!meta || !meta.data || !meta.data[index]) return;
+                const x = meta.data[index].x;
+                const top = chart.chartArea.top;
+                const bottom = chart.chartArea.bottom;
+                const ctx = chart.ctx;
+                const prevDash = ctx.getLineDash();
+                ctx.save();
+                ctx.strokeStyle = color || 'rgba(255, 170, 0, 0.8)';
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash([6, 4]);
+                ctx.beginPath();
+                ctx.moveTo(x, top);
+                ctx.lineTo(x, bottom);
+                ctx.stroke();
+                ctx.setLineDash(prevDash);
+                if (label) {
+                    ctx.fillStyle = color || 'rgba(255, 170, 0, 0.9)';
+                    ctx.font = '11px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-body').trim();
+                    ctx.textAlign = 'center';
+                    ctx.fillText(label, x, top + 14);
+                }
+                ctx.restore();
+            },
+        };
+
+        function applyProjectionMarker(projection) {
+            if (!gridChart) return;
+            if (!projection || projection.hours_remaining == null || projection.status !== 'ok') {
+                gridChart.$projectionMarker = null;
+                gridChart.update('none');
+                return;
+            }
+            const labels = gridChart.data.labels || [];
+            if (!labels.length) return;
+
+            // Place the marker at the rightmost position. The chart is showing
+            // historical days/weeks; a "now" projection off-screen-right would
+            // never appear, so we anchor the marker at today's bar (last label)
+            // and let the header badge carry the precise ETA. We label it with
+            // the ETA so the chart still tells the user *when*.
+            const idx = labels.length - 1;
+            const etaDate = projection.projected_at ? new Date(projection.projected_at) : null;
+            const etaLabel = etaDate
+                ? etaDate.toLocaleTimeString('en-US', { timeZone: serverTimezone, hour: '2-digit', minute: '2-digit' })
+                : '5%';
+            gridChart.$projectionMarker = { index: idx, label: `5% @ ${etaLabel}`, color: 'rgba(245, 167, 66, 0.9)' };
+            gridChart.update('none');
         }
 
         // Fetch inverter system health
@@ -1424,6 +1686,7 @@
                         }
                     ]
                 },
+                plugins: [projectionMarkerPlugin],
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
@@ -1480,6 +1743,7 @@
             await updatePowerChart("12h");
             await updateEconomicsChart("7d");
             await updateGridBalance("7d");
+            await updateBatteryProjection();
             await updateTodayStats();
             await updateWeather();
             await updateInverterHealth();
@@ -1532,6 +1796,7 @@
             setInterval(updateWeather, 600000);            // Update weather every 10 minutes
             setInterval(updateInverterHealth, 60000);      // Update inverter health every 60 seconds
             setInterval(updateMonthlySummary, 300000);     // Update monthly summary every 5 minutes
+            setInterval(updateBatteryProjection, 60000);  // Update battery projection every 60 seconds
         })();
     </script>
 </body>
