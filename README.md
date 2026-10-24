@@ -432,3 +432,4 @@ Contributions are welcome! Please submit a pull request or open an issue for sug
 - [GitHub Repository](https://github.com/xknex/fronius-collector)
 - [InfluxDB Documentation](https://docs.influxdata.com/)
 - [Fronius Inverter API Docs](https://www.fronius.com/en/products/solar-inverters)
+# trigger: verify CI pipeline end-to-end
