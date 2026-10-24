@@ -210,6 +210,19 @@ def env_float(name: str, default: float) -> float:
     except Exception:
         return default
 
+def redact_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of the config with secret values masked.
+
+    Used for logging only. The live config keeps the real token so the
+    collector can still authenticate to InfluxDB.
+    """
+    redacted = copy.deepcopy(cfg)
+    token = redacted.get("influxdb", {}).get("token")
+    if token:
+        redacted["influxdb"]["token"] = f"***REDACTED(len={len(str(token))})***"
+    return redacted
+
+
 def load_config_from_env() -> Dict[str, Any]:
     cfg = copy.deepcopy(DEFAULT_CONFIG)
 
@@ -236,7 +249,7 @@ def load_config_from_env() -> Dict[str, Any]:
                 cfg["tags"][k.strip()] = v.strip()
 
     info("Config loaded from environment variables")
-    vprint(f"Config: {cfg}")
+    vprint(f"Config: {redact_config(cfg)}")
     return cfg
 
 def validate_config(cfg: Dict[str, Any]) -> None:
