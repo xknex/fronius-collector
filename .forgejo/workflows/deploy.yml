@@ -58,7 +58,7 @@ jobs:
           # scripts/deploy-stack.sh inspects .env's INFLUX_URL:
           #   - http://influxdb2:8086  → canonical host, full stack (collector + dashboard + aggregator + influxdb2)
           #   - any other URL         → remote/parity host, only collector + dashboard (no InfluxDB, no aggregator)
-          bash scripts/deploy-stack.sh
+          sh scripts/deploy-stack.sh
           # Wait for the running services to report "healthy" via their own docker healthchecks.
           # docker compose ps --format json emits one JSON object per line. We use wc -l
           # (not grep -cv) because grep exits 1 when all lines match the inverted pattern,
