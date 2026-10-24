@@ -16,10 +16,10 @@ set +a
 
 if [ "$INFLUX_URL" = "http://influxdb2:8086" ]; then
     echo "Canonical stack: bringing up collector + dashboard + aggregator + influxdb2"
-    docker compose -p fronius-collector -f docker-compose.yaml -f docker-compose.influx.yaml up -d --remove-orphans --build
+    docker compose -p fronius-collector -f docker-compose.yaml -f docker-compose.influx.yaml up -d --remove-orphans --build --force-recreate
 else
     echo "Remote host (INFLUX_URL=$INFLUX_URL): bringing up only collector + dashboard"
-    docker compose -p fronius-collector -f docker-compose.yaml up -d --remove-orphans --build
+    docker compose -p fronius-collector -f docker-compose.yaml up -d --remove-orphans --build --force-recreate
 fi
 
 docker compose -p fronius-collector ps
