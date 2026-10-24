@@ -133,10 +133,24 @@ builtins_range = range
 
 app = FastAPI(title="Fronius Dashboard")
 
-# Add CORS middleware
+# Add CORS middleware.
+# allow_origins=["*"] together with allow_credentials=True is invalid per the
+# CORS spec: browsers reject a wildcard origin on a credentialed request, and
+# Starlette would send both headers at once. List explicit origins instead.
+# The dashboard serves its own frontend from the same origin, so CORS only
+# matters for other apps that call the API; configure them via CORS_ORIGINS.
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://192.168.178.65:8080,http://dockerb0x.lan:8080",
+    ).split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
