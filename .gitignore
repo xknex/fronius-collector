@@ -1,4 +1,7 @@
 .env
+# Any .env variant may hold live credentials (tokens, passwords).
+# Keep example files committable by naming them example.env instead.
+.env.*
 apidoc.pdf
 __pycache__/
 .kiro/
