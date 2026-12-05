@@ -33,14 +33,23 @@ This project includes three main components:
 
 ## 🛠️ System Architecture
 
-The project runs four Docker services:
+The project runs four Docker services, split across two Compose files:
 
-| Service | Purpose | Port |
-|---------|---------|------|
-| **collector** | Polls Fronius inverter & writes raw 10-second points to InfluxDB | - |
-| **dashboard** | FastAPI backend + web UI | 8080 |
-| **aggregator** | Daily job (default 00:15) that pre-computes daily/weekly/monthly/annual rollups | - |
-| **influxdb2** | Time-series database | 8086 |
+| Service | Container | Purpose | Port | Compose file |
+|---------|-----------|---------|------|--------------|
+| **collector** | `fronius-collector-beta` | Polls Fronius inverter & writes raw 10-second points to InfluxDB | - | `docker-compose.yaml` |
+| **dashboard** | `fronius-dashboard` | FastAPI backend + web UI | 8080 | `docker-compose.yaml` |
+| **aggregator** | `fronius-aggregator` | Pre-computes daily/weekly/monthly/annual rollups (backfills on startup, then daily at 00:15 by default) | - | `docker-compose.influx.yaml` |
+| **influxdb2** | `fronius-influxdb` | Time-series database | 8086 | `docker-compose.influx.yaml` |
+
+All three Python services are built from the same image (`Dockerfile`); they differ only in the command they run.
+
+There are two ways to deploy:
+
+- **Canonical host (full stack):** runs all four services, using both Compose files. `.env` sets `INFLUX_URL=http://influxdb2:8086`.
+- **Remote / parity host:** runs only `collector` + `dashboard` from `docker-compose.yaml` and writes to the canonical host's InfluxDB. `.env` sets `INFLUX_URL` to that host's address, e.g. `http://192.168.1.50:8086`.
+
+`scripts/deploy-stack.sh` reads `INFLUX_URL` from `.env` and picks the right mode automatically.
 
 ---
 
@@ -48,7 +57,7 @@ The project runs four Docker services:
 
 - **Docker Engine and Docker Compose**
 - **Fronius Inverter** (GEN24 or compatible model)
-- **InfluxDB 2.x** (included in docker-compose, or use existing instance)
+- **InfluxDB 2.x** (included in `docker-compose.influx.yaml`, or use an existing instance)
   - An existing bucket (e.g., "fronius")
   - An existing Access Token with write privileges
 - **Network Access**:
@@ -80,9 +89,11 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docke
 # Update package index again
 sudo apt update
 
-# Install Docker Engine and Docker Compose
-sudo apt install -y docker-ce docker-ce-cli docker-compose
+# Install Docker Engine and the Docker Compose v2 plugin
+sudo apt install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 ```
+
+> On Debian, replace `linux/ubuntu` with `linux/debian` in both URLs above.
 
 ---
 
@@ -98,11 +109,12 @@ sudo pacman -S docker docker-compose
 ### ✅ Fedora
 
 ```bash
-# Enable the COPR repository for Docker
-sudo dnf copr enable docker/docker
+# Add Docker's official repository
+sudo dnf -y install dnf-plugins-core
+sudo dnf config-manager --add-repo https://download.docker.com/linux/fedora/docker-ce.repo
 
-# Install Docker Engine and Docker Compose
-sudo dnf install -y docker docker-compose
+# Install Docker Engine and the Docker Compose v2 plugin
+sudo dnf install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 ```
 
 ---
@@ -126,7 +138,7 @@ After installation:
 3. **Verify installation**:
    ```bash
    docker --version
-   docker-compose --version
+   docker compose version
    ```
 
 ---
@@ -138,16 +150,19 @@ After installation:
 
 ### 🔧 Configuration Details
 
-The container is configured for runtime with the following environment variables best declared in a separate .env file.
-See example below.
+The containers are configured at runtime with environment variables, best declared in a `.env` file. See [Step 2](#-step-2-create-and-configure-the-env-file) for the full list.
 
 ## 📊 Data Structure
 
 ### Raw measurements (written by the collector every `POLLING_INTERVAL` seconds)
 
+Each poll writes one point to the measurement `fronius_clean`. It carries the tags `source` (`TAG_SOURCE`), `site` (`TAG_SITE`) and any extra `TAGS`, plus a `<field>_unit` tag for each field.
+
 | Field Name                  | Description                                 | Unit | Data Type |
 |-----------------------------|---------------------------------------------|------|-----|
 | `Battery_SOC`               | Battery state of charge                     | %    | float     |
+| `Battery_Charging`          | Current battery charging power              | kW   | float     |
+| `Battery_Discharging`       | Current battery discharging power           | kW   | float     |
 | `Solar_Produced_Current`    | Current solar production                    | kW   | float     |
 | `Consumption_Current`       | Current energy consumption                  | kW   | float     |
 | `Grid_Consumption_Current`  | Current grid import                         | kW   | float     |
@@ -168,14 +183,25 @@ See example below.
 | `<prefix>_monthly`         | One point per month     | Same as daily, summed across the month                             |
 | `<prefix>_annual`          | One point per year      | Same as daily, summed across the year                              |
 
-`<prefix>` defaults to `fronius_agg` and is configurable via `AGGREGATION_MEASUREMENT_PREFIX`. The dashboard's 24h, 7d, 1M, and 1Y charts and the Monthly Summary / Grid Economics panels read from these rollups, so long-range queries stay fast regardless of how many years of raw 10-second data you've accumulated.
+`<prefix>` defaults to `fronius_agg` and is configurable via `AGGREGATION_MEASUREMENT_PREFIX`. The Grid Economics and Grid Balance panels read these rollups, so their long-range views stay fast no matter how many years of raw 10-second data you've accumulated. The Power Flow chart, Today's Statistics and the Monthly Summary query the raw `fronius_clean` data directly, downsampled or with `spread()`.
+
+On startup, the aggregator backfills any missing daily points and rollups from the raw data, then waits for the daily schedule. To run only the backfill and exit, use:
+
+```bash
+docker compose -p fronius-collector -f docker-compose.yaml -f docker-compose.influx.yaml \
+  run --rm aggregator python /app/aggregator.py --backfill-only
+```
+
+Set `AGG_DEBUG=true` for verbose aggregator logging.
 
 ---
 
 ## 📁 Logging
 
-- **Log File**: `collector.log` is created in the working directory.
+- **Log File**: the collector writes `/app/logs/collector.log` inside the container, which is mounted to `./logs/collector.log` on the host.
 - **Content**: Includes script start/end, HTTP requests, data collection, and errors.
+- **Secrets**: the configuration dump printed at startup redacts `INFLUX_TOKEN`.
+- **Console**: the collector runs with `-v` (verbose summary line per poll) by default; add `--no-color` to disable ANSI colors.
 - **Example Log Entry**:
 
 ```
@@ -204,7 +230,7 @@ You can verify the installation with:
 
 ```bash
 docker --version
-docker-compose --version
+docker compose version
 ```
 
 ---
@@ -219,7 +245,7 @@ git clone https://github.com/xknex/fronius-collector.git
 cd ./fronius-collector
 ```
 
-You don't need to manually build a Docker image — `docker compose up -d` (step 3) will build the image from the included `Dockerfile` automatically.
+You don't need to build a Docker image by hand. Step 3 builds it from the included `Dockerfile` automatically.
 
 ---
 ### 📁 Step 2: Create and Configure the `.env` File
@@ -260,9 +286,30 @@ AGGREGATION_MEASUREMENT_PREFIX=fronius_agg   # Prefix for aggregated measurement
 # Weather widget (optional; drives the header weather display)
 WEATHER_LOCATION=Berlin                      # Any wttr.in location string
 
+# Battery runtime projection (optional; capacity of your battery in kWh)
+BATTERY_CAPACITY_KWH=5.12
+
+# Dashboard CORS (optional; comma-separated origins allowed to call the API
+# from other web apps. The dashboard's own page doesn't need this.)
+CORS_ORIGINS=http://192.168.1.50:8080,http://myhost.lan:8080
+
 # Timezone (optional; defaults to UTC)
 TZ=Europe/Berlin
 ```
+
+Less common optional variables:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `AGG_DEBUG` | off | `true` enables verbose aggregator logging |
+| `GIT_REPO` | `xknex/fronius-collector` | GitHub repo shown in the dashboard's System Status |
+| `GIT_BRANCH` | `dashboard` | Branch shown in System Status |
+| `GIT_COMMIT` | *(looked up)* | Commit shown in System Status; if empty, it's fetched from the GitHub API at startup |
+| `GIT_AUTO_FETCH_COMMIT` | `true` | Set `false` to skip that GitHub API lookup (e.g. on hosts without internet access) |
+| `BUILD_TIME` | *(from image)* | Overrides the build timestamp the image records in `/app/.build_time` |
+| `DASHBOARD_PORT` | `8080` | Port the dashboard listens on inside the container |
+
+> `.env` holds live credentials. It and every `.env.*` variant are ignored by git and excluded from the Docker build context; only `example.env` is committed.
 
 > **⚠️ Important**: Replace placeholder values with your actual InfluxDB token and Fronius inverter IP/hostname.
 
@@ -275,20 +322,36 @@ To get your InfluxDB token:
 
 ### 🚀 Step 3: Run the Services with Docker Compose
 
-Once the `.env` file is set up, start all four services with:
+Once the `.env` file is set up, start the stack. The simplest way is the deploy script, which picks the right Compose files based on `INFLUX_URL`:
 
 ```bash
-docker compose up -d
+sh scripts/deploy-stack.sh
 ```
 
-This will build the image from the included `Dockerfile` (using the current directory as the build context) and start:
+Or run Compose directly:
 
-- **collector** — `fronius-collector-beta` container, polls the inverter and writes raw 10-second data to InfluxDB.
-- **dashboard** — `fronius-dashboard` container, FastAPI backend serving the web UI on port 8080.
-- **aggregator** — `fronius-aggregator` container, daily job that pre-computes rollups used by the dashboard's long-range charts.
-- **influxdb2** — `fronius-influxdb` container, the time-series database (port 8086). Remove this service from `docker-compose.yaml` if you already have an InfluxDB 2.x instance running elsewhere.
+```bash
+# Full stack: collector + dashboard + aggregator + influxdb2
+# (.env: INFLUX_URL=http://influxdb2:8086)
+docker compose -p fronius-collector -f docker-compose.yaml -f docker-compose.influx.yaml up -d --build
 
-> 📌 If you bring your own InfluxDB (not the one in `docker-compose.yaml`), set `INFLUX_URL` in `.env` to point at it and remove the `influxdb2` service from `docker-compose.yaml`.
+# Collector + dashboard only, writing to an existing InfluxDB elsewhere
+# (.env: INFLUX_URL=http://<influx-host>:8086)
+docker compose -p fronius-collector -f docker-compose.yaml up -d --build
+```
+
+> ⚠️ A plain `docker compose up -d` uses only `docker-compose.yaml`, so it starts **just the collector and dashboard**: no InfluxDB and no aggregator.
+
+This builds the image from the included `Dockerfile` (using the current directory as the build context) and starts:
+
+- **collector**: `fronius-collector-beta` container, polls the inverter and writes raw 10-second data to InfluxDB.
+- **dashboard**: `fronius-dashboard` container, FastAPI backend serving the web UI on port 8080.
+- **aggregator** *(full stack only)*: `fronius-aggregator` container, backfills and then daily pre-computes the rollups used by the dashboard's long-range charts.
+- **influxdb2** *(full stack only)*: `fronius-influxdb` container, the time-series database (port 8086), with data in the `influxdb2-data` and `influxdb2-config` volumes.
+
+> 📌 Keep the project name `-p fronius-collector`. The InfluxDB volumes are named after it, so a different project name would start with an empty database.
+
+> 📌 If you bring your own InfluxDB, use the collector + dashboard command and point `INFLUX_URL` at it. To also run the aggregator against an external InfluxDB, start just that service: `docker compose -p fronius-collector -f docker-compose.yaml -f docker-compose.influx.yaml up -d --build collector dashboard aggregator`.
 
 > **If your ./logs directory is not created automatically, there could be a permission problem, which has been observed on Windows environments. You can create it manually inside the `fronius-collector` directory.**
 ---
@@ -328,34 +391,31 @@ The web dashboard provides real-time monitoring and analysis:
 ### Real-Time Metrics (5 Cards)
 - **Solar Production** - Current kW from panels
 - **Consumption** - Current home consumption in kW
-- **Grid Feed-In** - Current export to grid in kW
-- **Battery SOC** - Current battery state of charge (%)
+- **Grid Load** - Current grid feed-in vs. import in kW
+- **Battery SOC** - Current battery state of charge (%), with a projected time until the battery reaches 5% while discharging (uses `BATTERY_CAPACITY_KWH`)
 - **Autonomy** - Current self-sufficiency percentage (%)
 
 Each metric shows dynamic status indicators (Active/Idle, Charging/Discharging, etc.)
 
-### Charts & Analytics
+### Charts & Panels
 1. **Power Flow** - Line chart of solar production vs consumption over a selectable time range (24h, 7d, 1 month, 1 year).
-2. **Energy Distribution** - Doughnut chart showing battery, home consumption, and grid export percentages.
-3. **Grid Economics (7d)** - Bar chart comparing daily import costs vs export income. Uses `GRID_PRICE_PER_KWH` and `FEEDIN_PRICE_PER_KWH` from `.env`.
-4. **Grid Balance** - Bar chart of today's import vs export amounts.
-5. **Monthly Summary** - Card showing solar production, grid export, grid import, and self-consumption for the current calendar month (sourced from `fronius_agg_monthly`).
+2. **Grid Economics** - Bar chart comparing daily import costs vs export income. Uses `GRID_PRICE_PER_KWH`, `FEEDIN_PRICE_PER_KWH` and `CURRENCY` from `.env`.
+3. **Grid Balance** - Bar chart of grid import vs export over a selectable range.
+4. **Today's Statistics** - Today's production, consumption, grid import/export, and net daily earnings or cost.
+5. **Monthly Summary** - Solar production, grid export, grid import, and self-consumption for the current calendar month.
+6. **System Status** - AC power, AC voltage, grid frequency, battery temperature, and inverter device status, read live from the inverter.
 
 ### System Monitoring
-- **Status Indicator** - Click the status indicator in the header to open system details modal.
-- **Database Latency** - Connection latency to InfluxDB in milliseconds.
-- **API Status** - Dashboard service health status.
+- **Status Indicator** - Click the status indicator in the header to open the system details modal (DB latency, API latency, memory usage, uptime, build time, deployed git commit).
 - **Inverter Reachability** - Periodic check via `/api/inverter/health` that the Fronius inverter is reachable.
-- **Weather Widget** - Local weather conditions in the dashboard header. Driven by the `WEATHER_LOCATION` env var (e.g. `WEATHER_LOCATION=Kranichfeld`); uses `wttr.in`.
-- **System Uptime** - How long the dashboard has been running.
-- **Memory Usage** - Current memory consumption of the dashboard process.
+- **Weather Widget** - Local weather in the dashboard header, driven by `WEATHER_LOCATION` and fetched from `wttr.in`. Click it for the full 3-day forecast.
 
 ### Auto-Refresh Intervals
 - Metric cards: **30 seconds**
-- Power-flow chart: **60 seconds**
-- Grid economics (7d): **5 minutes**
-- Today's stats: **2 minutes**
-- Monthly Summary card: **5 minutes**
+- Power-flow chart, inverter health, battery projection: **60 seconds**
+- Today's stats, grid balance: **2 minutes**
+- Grid economics, Monthly Summary: **5 minutes**
+- Weather: **10 minutes**
 - Health check: **On-demand** (click status indicator)
 
 ---
@@ -367,7 +427,8 @@ The dashboard backend (FastAPI, defined in `dashboard/app.py`) exposes the follo
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
 | `/` | GET | Serves the dashboard HTML UI |
-| `/api/health` | GET | System status, DB latency, API latency, memory usage, build info |
+| `/favicon.svg`, `/logo.png` | GET | Static assets for the UI |
+| `/api/health` | GET | System status, DB latency, API latency, memory usage, build and git info |
 | `/api/data/current` | GET | Current real-time metrics (latest values) |
 | `/api/data/power` | GET | Time-range power data, query `range=24h\|7d\|1month\|1year` |
 | `/api/data/24h` | GET | 24-hour aggregated data for the power-flow chart |
@@ -377,9 +438,12 @@ The dashboard backend (FastAPI, defined in `dashboard/app.py`) exposes the follo
 | `/api/data/economics` | GET | Economics over a selectable range (`range=7d`) |
 | `/api/data/balance` | GET | Grid balance over a selectable range (`range=7d`) |
 | `/api/weather` | GET | Current weather for `WEATHER_LOCATION` |
-| `/api/inverter/health` | GET | Reachability check for the Fronius inverter |
+| `/api/weather/full` | GET | Full wttr.in report with 3-day forecast (plain text) |
+| `/api/battery/projection` | GET | Current SOC, recent discharge rate, and ETA until 5% SOC |
+| `/api/inverter/health` | GET | Reachability check and live status values from the Fronius inverter |
 | `/api/config/timezone` | GET | Reports the dashboard's configured timezone |
 | `/api/config/economics` | GET | Reports `GRID_PRICE_PER_KWH`, `FEEDIN_PRICE_PER_KWH`, `CURRENCY` |
+| `/api/debug/timezone` | GET | UTC vs. local time diagnostics |
 
 **Example Health Check Response:**
 ```json
@@ -389,9 +453,21 @@ The dashboard backend (FastAPI, defined in `dashboard/app.py`) exposes the follo
   "influxdb": "connected",
   "db_latency": 12,
   "api_latency": 1,
-  "memory_usage": 45
+  "memory_usage": 45,
+  "uptime": 86400,
+  "timezone": "Europe/Berlin",
+  "build_time": "2026-10-24T12:37:57Z",
+  "git_commit": "64c3883",
+  "git_branch": "main",
+  "git_commit_full": "64c3883b049ea9ff6b55a0de4d2d0730f385f539",
+  "git_repo": "xknex/fronius-collector",
+  "timestamp": "2026-10-24T14:40:00.123456"
 }
 ```
+
+### CORS
+
+The dashboard page calls the API from its own origin, so it needs no CORS setup. Other web apps calling the API must be listed in `CORS_ORIGINS` (comma-separated). Wildcard origins are deliberately not used, because browsers reject `*` on credentialed requests.
 
 ---
 
@@ -407,11 +483,40 @@ The dashboard backend (FastAPI, defined in `dashboard/app.py`) exposes the follo
 | **Dashboard not accessible** | Verify dashboard service is running: `docker logs fronius-dashboard`. Check port 8080 is not in use. |
 | **Dashboard shows "Failed to load status information"** | Check that InfluxDB is accessible from the dashboard container. Verify INFLUX_URL in .env. |
 | **Charts show no data** | Wait 1-2 minutes for initial data collection, then refresh the dashboard. |
-| **7d / Monthly charts are empty** | The aggregator writes daily/weekly/monthly rollups at `AGGREGATION_SCHEDULE_HOUR:AGGREGATION_SCHEDULE_MINUTE`. Run `docker logs fronius-aggregator` to confirm it ran successfully. Pre-existing data collected before the aggregator was enabled won't appear in the rollups unless you backfill it. |
+| **Grid Economics / Grid Balance are empty** | These read the aggregator's rollups. Make sure the aggregator is running: it's only started with `docker-compose.influx.yaml` (see Step 3). It backfills from raw data on startup, then runs daily at `AGGREGATION_SCHEDULE_HOUR:AGGREGATION_SCHEDULE_MINUTE`. Check `docker logs fronius-aggregator`, or force a backfill with `--backfill-only` (see Data Structure). |
+| **Only collector and dashboard are running** | `docker compose up -d` alone doesn't start InfluxDB or the aggregator. Use `sh scripts/deploy-stack.sh` or pass both Compose files (see Step 3). |
+| **Another web app gets CORS errors calling the API** | Add its origin to `CORS_ORIGINS` in `.env` and recreate the dashboard container. |
 | **Memory usage shows "--"** | This can occur on some systems. The dashboard will still function normally. |
 | **Weather widget shows nothing or is wrong** | Verify `WEATHER_LOCATION` is set in `.env` to a location string accepted by `wttr.in`. The dashboard container needs outbound HTTPS to `wttr.in`. |
 | **Colorized output not working** | Ensure terminal supports ANSI escape codes. |
 | **Docker compose fails to start** | Ensure `.env` file exists in project root with valid values. Run `docker compose logs` for details. Note: this project uses Docker Compose v2 (`docker compose` with a space); the legacy `docker-compose` v1 binary is not supported. |
+
+---
+
+## 🧪 Development & Tests
+
+The test suite uses `pytest` and covers basic smoke tests, token redaction in the collector's config dump, and the dashboard's CORS settings.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt -r dashboard/requirements.txt -r requirements-dev.txt
+.venv/bin/pytest -q
+```
+
+To work on the UI alone, see [dashboard/README.md](dashboard/README.md).
+
+---
+
+## 🚢 Continuous Deployment
+
+`.forgejo/workflows/deploy.yml` is the active pipeline. It runs on a self-hosted Forgejo runner on the deployment host, triggered by a push to `main` or `dashboard` or by a manual dispatch:
+
+1. **test** runs `pytest` in a `python:3.13-slim` container.
+2. **deploy** resets the live working copy on the host to the pushed branch, runs `scripts/deploy-stack.sh` (rebuild and force-recreate), and waits up to 90 s for every container to report healthy.
+
+The host's `.env` stays in that working copy and is never committed.
+
+`.gitlab-ci.yml` (the earlier GitLab pipeline) and `.github/workflows/docker-image.yml` (an early GitHub Actions experiment) are legacy and not used for deployment.
 
 ---
 
@@ -432,4 +537,3 @@ Contributions are welcome! Please submit a pull request or open an issue for sug
 - [GitHub Repository](https://github.com/xknex/fronius-collector)
 - [InfluxDB Documentation](https://docs.influxdata.com/)
 - [Fronius Inverter API Docs](https://www.fronius.com/en/products/solar-inverters)
-<!-- token rotation verification -->
