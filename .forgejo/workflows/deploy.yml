@@ -40,20 +40,28 @@ jobs:
       # gitlab-runner uid (991:987) so bind-mounted file permissions work.
       image: docker:cli
       options: --user 991:987
+      # Mount the live dir at the SAME path as on the host. docker compose runs in
+      # this container but talks to the host's Docker daemon, so relative bind
+      # mounts in docker-compose.yaml (./logs) are resolved against this path.
+      # Under /workspace they ended up at /workspace/logs on the host instead of
+      # /home/deploy/fronius-collector/logs.
       volumes:
-        - /home/deploy/fronius-collector:/workspace
+        - /home/deploy/fronius-collector:/home/deploy/fronius-collector
     steps:
       - name: Update live working copy on dockerb0x
-        working-directory: /workspace
+        working-directory: /home/deploy/fronius-collector
         run: |
-          git config --global --add safe.directory /workspace
+          git config --global --add safe.directory /home/deploy/fronius-collector
           # Pull whichever branch fired this workflow. workflow_dispatch leaves
           # GITHUB_REF_NAME empty, default to main in that case.
           git fetch origin "${GITHUB_REF_NAME:-main}"
           git reset --hard "origin/${GITHUB_REF_NAME:-main}"
 
       - name: Build and roll out
-        working-directory: /workspace
+        working-directory: /home/deploy/fronius-collector
+        env:
+          # Shown in the dashboard's System Status; deploy-stack.sh fills in GIT_COMMIT.
+          GIT_BRANCH: ${{ github.ref_name || 'main' }}
         run: |
           # scripts/deploy-stack.sh inspects .env's INFLUX_URL:
           #   - http://influxdb2:8086  → canonical host, full stack (collector + dashboard + aggregator + influxdb2)

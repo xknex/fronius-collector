@@ -199,6 +199,7 @@ Set `AGG_DEBUG=true` for verbose aggregator logging.
 ## 📁 Logging
 
 - **Log File**: the collector writes `/app/logs/collector.log` inside the container, which is mounted to `./logs/collector.log` on the host.
+- **Rotation**: the file is rotated at 10 MB (about 6 days at a 10 s interval), keeping 5 old files as `collector.log.1` … `collector.log.5`. Configure with `COLLECTOR_LOG_MAX_BYTES` and `COLLECTOR_LOG_BACKUP_COUNT`.
 - **Content**: Includes script start/end, HTTP requests, data collection, and errors.
 - **Secrets**: the configuration dump printed at startup redacts `INFLUX_TOKEN`.
 - **Console**: the collector runs with `-v` (verbose summary line per poll) by default; add `--no-color` to disable ANSI colors.
@@ -303,11 +304,13 @@ Less common optional variables:
 |----------|---------|---------|
 | `AGG_DEBUG` | off | `true` enables verbose aggregator logging |
 | `GIT_REPO` | `xknex/fronius-collector` | GitHub repo shown in the dashboard's System Status |
-| `GIT_BRANCH` | `dashboard` | Branch shown in System Status |
-| `GIT_COMMIT` | *(looked up)* | Commit shown in System Status; if empty, it's fetched from the GitHub API at startup |
+| `GIT_BRANCH` | *(set by deploy)* | Branch shown in System Status. `scripts/deploy-stack.sh` sets it to the deployed branch; defaults to `dashboard` |
+| `GIT_COMMIT` | *(set by deploy)* | Commit shown in System Status. `scripts/deploy-stack.sh` sets it to the deployed commit; if empty, it's fetched from the GitHub API at startup |
 | `GIT_AUTO_FETCH_COMMIT` | `true` | Set `false` to skip that GitHub API lookup (e.g. on hosts without internet access) |
 | `BUILD_TIME` | *(from image)* | Overrides the build timestamp the image records in `/app/.build_time` |
 | `DASHBOARD_PORT` | `8080` | Port the dashboard listens on inside the container |
+| `COLLECTOR_LOG_MAX_BYTES` | `10485760` (10 MB) | Rotate `collector.log` when it would exceed this size; `0` disables rotation |
+| `COLLECTOR_LOG_BACKUP_COUNT` | `5` | Number of rotated logs to keep (`collector.log.1` is the newest) |
 
 > `.env` holds live credentials. It and every `.env.*` variant are ignored by git and excluded from the Docker build context; only `example.env` is committed.
 
@@ -495,7 +498,7 @@ The dashboard page calls the API from its own origin, so it needs no CORS setup.
 
 ## 🧪 Development & Tests
 
-The test suite uses `pytest` and covers basic smoke tests, token redaction in the collector's config dump, and the dashboard's CORS settings.
+The test suite uses `pytest` and covers basic smoke tests, token redaction in the collector's config dump, collector log rotation, and the dashboard's CORS settings.
 
 ```bash
 python3 -m venv .venv
@@ -512,7 +515,7 @@ To work on the UI alone, see [dashboard/README.md](dashboard/README.md).
 `.forgejo/workflows/deploy.yml` is the active pipeline. It runs on a self-hosted Forgejo runner on the deployment host, triggered by a push to `main` or `dashboard` or by a manual dispatch:
 
 1. **test** runs `pytest` in a `python:3.13-slim` container.
-2. **deploy** resets the live working copy on the host to the pushed branch, runs `scripts/deploy-stack.sh` (rebuild and force-recreate), and waits up to 90 s for every container to report healthy.
+2. **deploy** resets the live working copy on the host to the pushed branch, runs `scripts/deploy-stack.sh` (rebuild and force-recreate), and waits up to 90 s for every container to report healthy. The job mounts the working copy at its real host path, so relative bind mounts such as `./logs` land in the working copy. The deployed branch and commit are passed to the dashboard and shown in System Status.
 
 The host's `.env` stays in that working copy and is never committed.
 

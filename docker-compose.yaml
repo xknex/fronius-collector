@@ -37,6 +37,10 @@ services:
       FRONIUS_INVERTER_VERIFY_SSL: ${FRONIUS_INVERTER_VERIFY_SSL:-false}
       FRONIUS_INVERTER_DEVICE_ID: ${FRONIUS_INVERTER_DEVICE_ID:-1}
       WEATHER_LOCATION: ${WEATHER_LOCATION:-Berlin}
+      # Set by scripts/deploy-stack.sh. Left empty, the dashboard falls back to
+      # looking up the latest commit of GIT_BRANCH on GitHub.
+      GIT_COMMIT: ${GIT_COMMIT:-}
+      GIT_BRANCH: ${GIT_BRANCH:-dashboard}
     command: python /app/dashboard/app.py
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/api/health || exit 1"]

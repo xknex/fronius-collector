@@ -29,6 +29,9 @@ VERBOSE = False
 USE_COLOR = True
 CFG: Dict[str, Any] = {}
 LOG_FILE = "/app/logs/collector.log"
+# Size-based rotation for LOG_FILE (one line per poll grows ~1.7 MB/day at 10 s).
+LOG_MAX_BYTES = int(os.environ.get("COLLECTOR_LOG_MAX_BYTES", 10 * 1024 * 1024))
+LOG_BACKUP_COUNT = int(os.environ.get("COLLECTOR_LOG_BACKUP_COUNT", 5))
 
 # -----------------------
 # Constants
@@ -74,11 +77,37 @@ def print_banner():
 def ts() -> str:
     return datetime.now().strftime("%Y-%m-%d/%H:%M:%S")
 
-def log_to_file(line: str):
-    """Append plain text log line to collector.log"""
+def _rotate_log(path: str, backup_count: int):
+    """Shift path -> path.1 -> path.2 ..., dropping the oldest backup."""
+    if backup_count <= 0:
+        os.remove(path)
+        return
+    for i in range(backup_count - 1, 0, -1):
+        src = f"{path}.{i}"
+        if os.path.exists(src):
+            os.replace(src, f"{path}.{i + 1}")
+    os.replace(path, f"{path}.1")
+
+def log_to_file(line: str, path: Optional[str] = None,
+                max_bytes: Optional[int] = None, backup_count: Optional[int] = None):
+    """Append plain text log line to collector.log, rotating it by size.
+
+    The file is rotated before a write that would push it past max_bytes,
+    keeping backup_count old files (collector.log.1 is the newest).
+    max_bytes <= 0 disables rotation. Logging must never crash the collector,
+    so all errors are swallowed.
+    """
+    path = path or LOG_FILE
+    max_bytes = LOG_MAX_BYTES if max_bytes is None else max_bytes
+    backup_count = LOG_BACKUP_COUNT if backup_count is None else backup_count
+    data = line + "\n"
     try:
-        with open(LOG_FILE, "a") as f:
-            f.write(line + "\n")
+        if max_bytes > 0 and os.path.exists(path):
+            size = os.path.getsize(path)
+            if size > 0 and size + len(data.encode("utf-8")) > max_bytes:
+                _rotate_log(path, backup_count)
+        with open(path, "a") as f:
+            f.write(data)
     except Exception:
         pass
 
